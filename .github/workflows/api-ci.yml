@@ -37,12 +37,7 @@ jobs:
         run: docker build -f dockerfile.api -t retail-demand-api:monitoring .
 
       - name: Start Minikube
-        uses: medyagh/setup-minikube@cea33675329b799adccc9526aa5daccc26cd5052 # v0.0.19
-        with:
-          minikube-version: v1.38.1
-          kubernetes-version: v1.35.1
-          driver: docker
-          container-runtime: docker
+        run: minikube start --driver=docker --container-runtime=docker --kubernetes-version=v1.36.0
 
       - name: Deploy API with a sample batch
         run: |
