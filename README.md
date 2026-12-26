@@ -1,322 +1,163 @@
 # Retail Demand Forecasting and Inventory Optimization
 
-The first milestone is a seven-day sales forecast for each SKU and store. It
-establishes the seasonal naïve baseline for later models and replenishment
-experiments.
+A retailer reviewing stock every week needs to decide how much to order for each product at each location. Ordering too little leaves demand unfilled before the next delivery. Ordering too much ties up money in inventory.
 
-## Clean the M5 data
+This project forecasts the next seven days of sales and recommends a reorder quantity for **200 SKU–store pairs**. The recommendation accounts for supplier lead time, stock on hand, outstanding orders, and forecast uncertainty. It runs as a weekly batch with a FastAPI service that reads the latest output.
 
-Run [the cleaning notebook](notebooks/01_data_cleaning.ipynb) from the project
-root or the `notebooks/` folder. It uses `sales_train_evaluation.csv`,
-`calendar.csv`, and `sell_prices.csv` from `dataset/`. It reshapes the same
-100 grocery SKUs into daily rows and writes `data/processed/m5_sales.parquet`
-for data exploration.
+[Project decisions and rationale](PROJECT_DECISIONS.md) · [Try the API with sample data](#try-the-api-without-m5) · [Verified GitHub Actions run](https://github.com/Bhavyasoni01/e-commerce-demand-forecasting/actions/runs/51950405968)
 
-## Explore the cleaned sales
+## Forecasting results
 
-Run [the exploration notebook](notebooks/02_data_exploration.ipynb) after
-cleaning. It reads the Parquet file and compares price coverage, store
-patterns, and SKU sales frequency using history before the four backtest
-weeks.
+The dataset contains **388,200 daily sales rows** for 100 shared FOODS SKUs at Walmart stores `CA_1` and `CA_2`. The seasonal baseline repeats last week's sales by weekday. XGBoost uses weekday and sales history available at the weekly cutoff. Optuna tunes on four expanding validation weeks within training, and the final comparison covers April 25 through May 22, 2016. [M5 dataset](https://www.kaggle.com/competitions/m5-forecasting-accuracy/data) · [Baseline report](reports/backtest.md)
 
-## Build the first features
+| Forecast | Backtest WAPE | Backtest bias |
+| --- | ---: | ---: |
+| Seasonal naïve | 43.03% | −3.32% |
+| XGBoost with weekday and lag 7, 100 Optuna trials | 43.21% | −9.91% |
+| Tuned XGBoost with lag 14 and recent sales average | **39.19%** | −5.07% |
+| Tuned XGBoost with lag 28 and recent sales average | 39.63% | −5.37% |
+| Tuned 14-day XGBoost with store bias correction | 39.41% | **−2.82%** |
 
-Run [the feature engineering notebook](notebooks/03_feature_engineering.ipynb)
-to write `data/processed/m5_features.parquet` with weekday and seven-day
-sales lag. The notebook checks that each lag was available at its weekly
-forecast cutoff and labels the final four weeks as backtest rows.
+WAPE measures absolute error relative to actual sales after aggregating predictions into weekly SKU–store totals. Bias measures signed error, with negative bias indicating underforecasting. The 14-day model improved WAPE by **3.84 percentage points** over seasonal naïve on these weeks. The rolling store adjustment reduced underforecasting in `CA_2` from **−7.51% to −3.05%**, with a small increase in overall WAPE. Tree SHAP identified the recent seven-day sales average as the largest contributor to daily predictions. [Lag experiments](notebooks/06_longer_sales_lags.ipynb) · [SHAP examples](notebooks/07_shap_explainability.ipynb)
 
-## Compare XGBoost to the baseline
+## Inventory results
 
-Run [the model experimentation notebook](notebooks/04_model_experimentation.ipynb)
-to fit an XGBoost regressor on weekday and seven-day sales lag. It compares
-weekly totals from both models on the same four backtest weeks.
+The reorder rule tops up inventory position (on-hand plus outstanding units) to cover the weekly review period, supplier lead time, and safety stock. We tested 24 fixed-buffer configurations. The highest simulated fill rate was **92.65%**, below the 95% target. The batch policy uses store bias correction and dynamic safety stock calibrated from historical forecast errors for each SKU, store, and lead time.
 
-## Tune XGBoost
+| Supplier lead time | Seasonal with 20% buffer | Corrected XGBoost with dynamic stock |
+| --- | ---: | ---: |
+| 2 days | 87.81% fill | **95.91% fill** |
+| 5 days | 86.22% fill | **94.00% fill** |
 
-Run [the Optuna notebook](notebooks/05_optuna_tuning.ipynb) to tune weekly
-WAPE on expanding training windows and compare the tuned model, untuned
-model, and seasonal baseline on the four backtest weeks. The notebook
-also reports accuracy, precision, recall, and F1 for the illustrative
-threshold of at least seven units per SKU–store week.
+At two days, the combined policy reduced unmet units from 1,519 to 510 while increasing average closing stock from 13.39 to 26.31 units per SKU–store. Raw XGBoost with dynamic stock was the least-cost policy that met 95% fill under the base cost assumptions. The five-day case stayed below target. M5 records sales, so the simulation uses sales as a demand proxy. Stock levels, lead times, and costs are modeled assumptions. [Fixed-buffer sweep and cost analysis](notebooks/09_inventory_policy_analysis.ipynb) · [Dynamic safety stock comparison](notebooks/10_bias_correction_dynamic_stock.ipynb)
 
-## Run the backtest
+## Try the API without M5
 
-Use Python 3.10 or later. Place `sales_train_evaluation.csv` under `dataset/`
-after extracting it from the M5 archive. The script also accepts
-`sales_train_validation.csv` if you pass that file instead.
-[M5 competition data](https://www.kaggle.com/competitions/m5-forecasting-accuracy/data) ·
-[Nixtla mirror](https://github.com/Nixtla/m5-forecasts/tree/main/datasets)
+From the project root, use Python 3.11 and the synthetic batch fixture to try the same serving path used in CI. This example needs only the API dependencies.
+
+```bash
+python -m pip install -r requirements.api.txt
+BATCH_OUTPUT_DIR=tests/fixtures python -m uvicorn app:app --host 127.0.0.1 --port 8000
+```
+
+In another terminal, query the sample SKU and store. The expected weekly forecast is **21 units** and the suggested reorder is **20 units**. [Interactive API docs](http://127.0.0.1:8000/docs)
+
+```bash
+curl 'http://127.0.0.1:8000/forecast?store_id=CI_STORE&item_id=CI_SKU'
+```
+
+| Endpoint | Response |
+| --- | --- |
+| `GET /forecast?store_id=…&item_id=…` | Weekly forecast, reorder quantity, stock inputs, model version, and expected arrival for a positive order. An unknown pair returns HTTP 404. |
+| `GET /health` | Selected batch cutoff and SKU–store count. A missing readable batch returns HTTP 503. |
+| `GET /metrics` | Prometheus request, latency, and batch freshness metrics. |
+
+The service reads `reports/batch/` by default. It selects the newest cutoff across available `weekly_reorders.csv` files, using file modification time to break ties.
+
+## Reproduce the forecast and publish a batch
+
+### 1. Prepare the data
+
+Place `sales_train_evaluation.csv`, `calendar.csv`, and `sell_prices.csv` under `dataset/`. Install the project requirements and run [the cleaning notebook](notebooks/01_data_cleaning.ipynb) followed by [the feature engineering notebook](notebooks/03_feature_engineering.ipynb) in a Python notebook environment. They write `m5_sales.parquet` and `m5_features.parquet` under `data/processed/`. [Download the M5 files](https://www.kaggle.com/competitions/m5-forecasting-accuracy/data)
 
 ```bash
 python -m pip install -r requirements.txt
 python backtest.py dataset/sales_train_evaluation.csv
 ```
 
-The default run takes the first 100 shared FOODS SKU IDs in alphabetical
-order across CA_1 and CA_2. It evaluates the latest four non-overlapping
-weeks in the input. Choose a different subset with `--stores`, `--items`,
-and `--windows`. Use `--output-dir` to keep multiple runs.
+The baseline backtest produces daily forecasts, weekly totals, and the Markdown report. It also accepts `--stores`, `--items`, `--windows`, and `--output-dir`. The [notebooks](notebooks/) cover exploration, model tuning, SHAP, and the inventory experiments.
 
-## How the baseline works
-
-At the end of each week, copy the seven daily values just observed into the
-next seven days, one day at a time. For example, a Monday with 12 units sold
-becomes a forecast of 12 units for the following Monday. The next backtest
-window starts after the forecast week ends and those actuals are available.
-
-M5 names its day columns `d_1`, `d_2`, and so on. The outputs keep those
-labels so a forecast can be traced straight to the source CSV. M5 measures
-recorded sales, which can understate demand when stock runs out.
-
-## Read the results
-
-- [`reports/backtest.md`](reports/backtest.md) summarizes accuracy overall,
-  by forecast week, and by store.
-- `reports/daily_forecasts.csv` records each prediction with its forecast
-  origin, the source day it copied, and the target day's actual sales.
-- `reports/weekly_totals.csv` contains the per-SKU, per-store, seven-day
-  totals used in the report.
-
-**MAE** is the mean absolute error of the weekly totals in units. **WAPE**
-is the sum of their absolute errors divided by total actual sales.
-**Bias** is the sum of forecast minus actual divided by total actual sales.
-Positive bias means overforecasting. Both percentages are undefined when
-total actual sales are zero.
-
-## Inventory modules and tests
-
-The [inventory notebook](notebooks/10_bias_correction_dynamic_stock.ipynb)
-runs the latest forecast and replenishment policy using [forecast.py](forecast.py)
-and [inventory.py](inventory.py). Run the unit tests from the project root
-after installing the requirements.
-
-```bash
-python -m unittest discover -s tests -v
-```
-
-The tests use small, hand-checkable fixtures and run without the M5 files.
-
-## Track and register the tuned forecast
-
-Install the project requirements and run the script from the project root.
+### 2. Register the model and attach calibration
 
 ```bash
 python track_model.py
+python prepare_batch_calibration.py --model-version 1
+```
+
+Use the version printed by `track_model.py` in place of `1` if the model already has registered versions. MLflow records parameters, split dates, backtest metrics, and the model artifact in the `Retail_Demand_Forecasting` experiment. The registry entry is `Retail_Demand_XGBoost_14Day`. The calibration script attaches out-of-time store bias history and safety-stock multipliers to that version's training run.
+
+```bash
 mlflow ui --backend-store-uri sqlite:///mlflow.db
 ```
 
-Open the MLflow UI at [localhost:5000](http://127.0.0.1:5000). Look for the
-`Retail_Demand_Forecasting` experiment and the
-`Retail_Demand_XGBoost_14Day` registered model. Each successful logging
-run creates a model version. SQLite stores runs and registry metadata
-in `mlflow.db`, and the model and backtest files live in `mlruns/`.
+Open the [MLflow UI](http://127.0.0.1:5000).
 
-The script logs the tuned parameters, date split, weekly backtest scores,
-and seasonal baseline WAPE. It registers the XGBoost regressor with its
-four feature columns and verifies that the registered version reproduces
-the model's original predictions. The artifact returns raw sales
-predictions. The backtest applies the zero floor before scoring. Store bias
-correction and inventory policies are separate steps.
-
-## Run weekly batch forecasting
-
-Prepare the calibration once per registered model version. That step
-attaches out-of-time bias history and dynamic safety-stock multipliers to
-the model's MLflow run.
+### 3. Generate forecasts and reorder suggestions
 
 ```bash
-python prepare_batch_calibration.py --model-version 1
-python batch_forecast.py --demo-stock --lead-days 2
+python batch_forecast.py --model-version 1 --demo-stock --lead-days 2
 ```
 
-The batch uses the latest completed weekly cutoff by default, aligned to
-the registered model's training end. It loads the model and its
-calibration artifacts from MLflow and does not refit. The bias factor
-uses the last eight completed weeks. The output folder under
-`reports/batch/` contains seven daily forecasts and one weekly reorder
-suggestion per SKU and store.
+This uses the latest completed weekly cutoff and writes `daily_forecasts.csv` and `weekly_reorders.csv` under `reports/batch/`. Demo stock uses prior-week sales as on-hand inventory and assumes zero outstanding orders. To use a stock snapshot, replace `--demo-stock` with `--inventory stock.csv`. The CSV needs `store_id,item_id,on_hand,on_order` and one row per forecast pair, with received units already reflected in on-hand stock. Use `--lead-days 5` for the slower supplier, `--cutoff` to replay an aligned cutoff, or `--output-dir` to publish to a shared folder.
 
-Use the command above to try the batch with the available M5 data.
-Demo mode uses prior-week sales as on-hand stock and assumes zero
-outstanding orders. For a live batch, pass the path to an existing CSV
-with `--inventory` in place of `--demo-stock`. Use the header
-`store_id,item_id,on_hand,on_order` and include one row per forecast SKU
-and store. The snapshot should include any stock already received on
-the order date. Use `--cutoff`
-to replay an earlier weekly cutoff, `--sales` for a refreshed cleaned
-Parquet, and `--output-dir` to choose where to save the CSVs.
+Start the API with `python -m uvicorn app:app --host 127.0.0.1 --port 8000` to read the generated batch, then query `CA_2` and `FOODS_1_012`. Raw M5 files, processed data, local stock snapshots, batch CSVs, and local MLflow files are ignored by Git.
 
-## Serve the latest weekly batch
+## Run in Docker Desktop or Minikube
 
-Start the FastAPI service from the project root.
-
-```bash
-python -m uvicorn app:app --host 127.0.0.1 --port 8000
-```
-
-Try [the API docs](http://127.0.0.1:8000/docs) or query a SKU and store.
-
-```bash
-curl 'http://127.0.0.1:8000/forecast?store_id=CA_2&item_id=FOODS_1_012'
-```
-
-`forecast_7` is the bias-corrected weekly sales forecast. `reorder_units`
-is the suggested order after allowing for stock on hand, outstanding
-orders, safety stock, and lead time. Dates and the stock source are
-included. A zero reorder has an empty arrival date.
-
-The service reads `weekly_reorders.csv` under `reports/batch/` each time
-it serves a request. It uses the newest forecast cutoff and breaks ties
-with the file's modification time. Set `BATCH_OUTPUT_DIR` to read a
-different directory. The health endpoint returns the batch cutoff and
-SKU–store count. A missing batch returns HTTP 503, and a SKU–store
-pair absent from the latest batch returns HTTP 404.
-
-## Run the API in Docker Desktop
-
-Run these commands from the project root. They use the existing
-`desktop-linux` Docker context. The batch writes its CSVs to a small
-host directory that Docker Desktop can share. The API mounts that
-directory read-only.
+The API image reads from a read-only batch mount. For Docker Desktop, publish the batch into a shared host folder and mount it at `/batch`. Substitute your registered model version in the batch command if needed.
 
 ```bash
 BATCH_SHARE="$HOME/.local/share/retail-demand-api/batch"
-python batch_forecast.py --demo-stock --lead-days 2 --output-dir "$BATCH_SHARE/stock-sample"
+python batch_forecast.py --model-version 1 --demo-stock --lead-days 2 \
+  --output-dir "$BATCH_SHARE/demo"
 
-docker --context desktop-linux build -f dockerfile.api -t retail-demand-api .
+docker --context desktop-linux build -f dockerfile.api -t retail-demand-api:monitoring .
 docker --context desktop-linux run --rm -d --name retail-demand-api \
   -p 127.0.0.1:8080:8080 \
   --mount "type=bind,source=$BATCH_SHARE,target=/batch,readonly" \
-  retail-demand-api
+  retail-demand-api:monitoring
 ```
 
-Open [Swagger UI](http://127.0.0.1:8080/docs) or query the service.
-
-```bash
-curl 'http://127.0.0.1:8080/forecast?store_id=CA_2&item_id=FOODS_1_012'
-```
-
-Use the same `--output-dir` for future host batch runs. The API picks up
-new CSVs on the next request. To mount `reports/batch/` on the SATA drive
-directly, first share that path in Docker Desktop's File sharing settings,
-then use it as the bind source. Stop the container with
-`docker --context desktop-linux stop retail-demand-api`.
-
-## Run the API on Minikube
-
-Use the existing Minikube profile and the Docker image from the previous
-section. The Deployment runs one pod and mounts the batch outputs
-read-only. Its readiness probe checks that the API can read a batch.
-
-Start Minikube and load the existing image.
+Open [Docker API docs](http://127.0.0.1:8080/docs). To run the same image on the Docker Desktop-backed Minikube profile, load it and keep the host mount running in a dedicated terminal.
 
 ```bash
 minikube -p minikube start
-docker --context desktop-linux build -f dockerfile.api -t retail-demand-api:monitoring .
 minikube -p minikube image load retail-demand-api:monitoring
-```
-
-In a dedicated terminal, mount the same batch directory used by the
-Docker service and keep the mount command running. The script uses an
-SSH loopback tunnel so Docker Desktop’s Minikube node can reach the host
-file server.
-
-```bash
 bash k8s/mount-batch.sh
 ```
 
-In another terminal, apply both manifests and forward the Service to a
-local port. Port 8081 leaves the standalone Docker service on port 8080.
+In another terminal, apply the Deployment and Service. Readiness checks that the pod can read a batch.
 
 ```bash
-kubectl --context minikube apply -f k8s/
+kubectl --context minikube apply -f k8s/deployment.yaml -f k8s/service.yaml
 kubectl --context minikube rollout status deployment/retail-demand-api
 kubectl --context minikube port-forward service/retail-demand-api 8081:80
 ```
 
-Open [Swagger UI](http://127.0.0.1:8081/docs) or query the service.
+Open [Minikube API docs](http://127.0.0.1:8081/docs). Publish later batch files to the same shared folder. The service picks them up on the next request.
 
-```bash
-curl 'http://127.0.0.1:8081/forecast?store_id=CA_2&item_id=FOODS_1_012'
-```
+## Monitoring, tests, and CI
 
-Write new batch outputs to the same host directory. The API reads them
-on the next request without rebuilding the image or restarting the pod.
-
-## Monitor the Minikube API
-
-The API exposes Prometheus metrics at `/metrics`. The annotated metrics
-Service is discovered by the existing Prometheus installation in the
-`monitoring` namespace. Grafana has a provisioned Prometheus data source
-and a **Retail Demand API** dashboard. Apply the API Deployment after
-building and loading the monitored image as shown above, then run:
+With Prometheus already running in the Minikube `monitoring` namespace, apply the metrics Service and Grafana dashboard, then install the retail alert rules.
 
 ```bash
 minikube -p minikube image load grafana/grafana:13.3.1
 kubectl --context minikube apply -f k8s/monitoring/
-kubectl --context minikube port-forward --address 127.0.0.1 service/retail-grafana 3001:3000
+python k8s/monitoring/apply_alerts.py
 ```
 
-Open [the dashboard](http://127.0.0.1:3001/d/retail-demand-api/retail-demand-api).
-This is a local, read-only Grafana viewer. The dashboard tracks forecast
-request count, p95 latency, and 4xx and 5xx responses. It also shows
-whether a batch is readable, its publication age, and its forecast cutoff
-age. The published timestamp updates when the selected CSV is written;
-the cutoff is the historical date the batch forecasts from. Prometheus
-can scrape the metrics endpoint even if a missing batch makes the
-API pod unready for normal traffic. The existing scrape interval is one
-minute.
-
-## Alert on the Minikube API
-
-The retail rules are evaluated by the existing Prometheus in the
-`monitoring` namespace. Install or update them with:
+Run the port forwards in separate terminals.
 
 ```bash
-python k8s/monitoring/apply_alerts.py
+kubectl --context minikube port-forward --address 127.0.0.1 service/retail-grafana 3001:3000
 kubectl --context minikube -n monitoring port-forward --address 127.0.0.1 service/prometheus-server 9091:80
 ```
 
-Open the [Prometheus Alerts page](http://127.0.0.1:9091/alerts) and look for
-the `retail-demand-api` group. The installer manages that group in the
-existing `alerts` rule file. Prometheus reloads the ConfigMap automatically.
-
-| Alert | Condition |
-| --- | --- |
-| High error rate | More than 20% of forecast responses are 4xx or 5xx for five minutes |
-| Slow responses | Forecast p95 exceeds 250 ms for five minutes |
-| Stale batch | The selected CSV has gone more than eight days without publication, for ten minutes |
-| Missing batch | The API reports no readable weekly CSV for two minutes |
-
-The first two alerts use a five-minute measurement window and require at
-least ten forecast requests in that window. Health checks and metric
-scrapes are excluded. The stale rule uses the CSV publication timestamp,
-so the historical M5 forecast cutoff does not trigger it. The existing
-Alertmanager has a local receiver with no external notification integration.
-
-Validate and test the rules with Prometheus's `promtool`:
+The dashboard shows request count, p95 latency, client and server errors, and batch freshness. Alerts cover a forecast error rate above 20%, p95 above 250 ms, a batch publication older than eight days, and a missing readable batch. The alert for an old batch uses file publication time so a newly published historical replay can be monitored correctly. [Grafana dashboard](http://127.0.0.1:3001/d/retail-demand-api/retail-demand-api) · [Prometheus alerts](http://127.0.0.1:9091/alerts) · [Alert rules](k8s/monitoring/alerts.yaml)
 
 ```bash
-cd k8s/monitoring
-promtool check rules alerts.yaml
-promtool test rules alerts.test.yaml
+python -m unittest discover -s tests -v
+(cd k8s/monitoring && promtool check rules alerts.yaml && promtool test rules alerts.test.yaml)
 ```
 
-## GitHub Actions
+The **17 unit tests** cover leakage, order arrivals, lost sales, and API behavior using small fixtures. GitHub Actions runs the tests, builds the API image, and deploys it to an ephemeral Minikube cluster with a synthetic batch. The smoke test checks health, forecast and reorder values from the mounted CSV, and HTTP 404 for an unknown SKU. The project currently runs a manual weekly batch and a local Kubernetes deployment. [GitHub Actions workflow](.github/workflows/api-ci.yml) · [Successful hosted run](https://github.com/Bhavyasoni01/e-commerce-demand-forecasting/actions/runs/51950405968)
 
-[API CI](.github/workflows/api-ci.yml) runs on pushes and pull requests to
-`main` and can be started manually from GitHub Actions. In one job it:
+## Repository guide
 
-1. Runs the unit tests with Python 3.11.
-2. Builds the FastAPI image from `dockerfile.api`.
-3. Loads it into an ephemeral Minikube node, seeds the mounted batch
-   directory with a one-row synthetic CSV, and applies the API manifests.
-4. Checks health, the expected forecast and reorder, and HTTP 404 for an
-   unknown SKU through the Kubernetes Service.
-
-The CI deployment is for the smoke test. The workflow uses the fixture in
-`tests/fixtures/weekly_reorders.csv` and requires no M5 dataset, stock
-snapshot, or MLflow database. Keep downloaded M5 data in `dataset/`,
-processed files in `data/`, and any local inventory snapshot at `stock.csv`.
-Those paths and the local MLflow database and artifacts are ignored by Git.
+| Path | Purpose |
+| --- | --- |
+| [`notebooks/`](notebooks/) | Data preparation, exploration, model experiments, SHAP, and inventory policy comparisons |
+| [`forecast.py`](forecast.py), [`inventory.py`](inventory.py) | Shared feature, calibration, and replenishment logic |
+| [`track_model.py`](track_model.py), [`prepare_batch_calibration.py`](prepare_batch_calibration.py) | MLflow training, registration, and batch calibration |
+| [`batch_forecast.py`](batch_forecast.py), [`app.py`](app.py) | Weekly forecast and reorder publishing, then API serving |
+| [`k8s/`](k8s/), [`tests/`](tests/) | Local deployment, monitoring, tests, and the synthetic batch |
