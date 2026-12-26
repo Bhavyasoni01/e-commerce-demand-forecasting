@@ -6,6 +6,12 @@ This project forecasts the next seven days of sales and recommends a reorder qua
 
 [Project decisions and rationale](PROJECT_DECISIONS.md) · [Try the API with sample data](#try-the-api-without-m5) · [Verified GitHub Actions run](https://github.com/Bhavyasoni01/e-commerce-demand-forecasting/actions/runs/51950405968)
 
+## Architecture
+
+![Architecture of the retail forecasting system, from training and weekly replenishment to Minikube serving, monitoring, and CI](docs/retail-architecture.svg)
+
+Training and the batch run on the host. FastAPI serves the published CSVs in Minikube. GitHub Actions creates its own temporary cluster for the smoke test.
+
 ## Forecasting results
 
 The dataset contains **388,200 daily sales rows** for 100 shared FOODS SKUs at Walmart stores `CA_1` and `CA_2`. The seasonal baseline repeats last week's sales by weekday. XGBoost uses weekday and sales history available at the weekly cutoff. Optuna tunes on four expanding validation weeks within training, and the final comparison covers April 25 through May 22, 2016. [M5 dataset](https://www.kaggle.com/competitions/m5-forecasting-accuracy/data) · [Baseline report](reports/backtest.md)
@@ -151,6 +157,26 @@ python -m unittest discover -s tests -v
 ```
 
 The **17 unit tests** cover leakage, order arrivals, lost sales, and API behavior using small fixtures. GitHub Actions runs the tests, builds the API image, and deploys it to an ephemeral Minikube cluster with a synthetic batch. The smoke test checks health, forecast and reorder values from the mounted CSV, and HTTP 404 for an unknown SKU. The project currently runs a manual weekly batch and a local Kubernetes deployment. [GitHub Actions workflow](.github/workflows/api-ci.yml) · [Successful hosted run](https://github.com/Bhavyasoni01/e-commerce-demand-forecasting/actions/runs/51950405968)
+
+## Live Minikube screenshots
+
+### FastAPI forecast
+
+The API returned a 55.81-unit weekly forecast and recommended ordering 62 units for `FOODS_1_012` at `CA_2` with a two-day lead time.
+
+![FastAPI response showing the weekly forecast and 62-unit reorder for CA_2](docs/screenshots/fastapi-minikube.png)
+
+### Prometheus alerts
+
+Prometheus loaded the four retail rules. All four were inactive during this capture.
+
+![Prometheus Alerts page filtered to the four retail alert rules](docs/screenshots/prometheus-retail-alerts.png)
+
+### Grafana dashboard
+
+The dashboard shows local test traffic, forecast latency, and batch freshness. The cutoff age reflects the historical M5 replay. Publication age reflects when the CSV was written.
+
+![Grafana Retail Demand API dashboard with request counts, errors, latency, and batch freshness](docs/screenshots/grafana-retail-dashboard.png)
 
 ## Repository guide
 
