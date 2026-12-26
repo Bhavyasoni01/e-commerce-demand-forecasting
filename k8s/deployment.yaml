@@ -1,0 +1,39 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: retail-demand-api
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: retail-demand-api
+  template:
+    metadata:
+      labels:
+        app: retail-demand-api
+    spec:
+      containers:
+        - name: api
+          image: retail-demand-api:monitoring
+          imagePullPolicy: Never
+          ports:
+            - name: http
+              containerPort: 8080
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: http
+            periodSeconds: 5
+          livenessProbe:
+            tcpSocket:
+              port: http
+            periodSeconds: 10
+          volumeMounts:
+            - name: batch-outputs
+              mountPath: /batch
+              readOnly: true
+      volumes:
+        - name: batch-outputs
+          hostPath:
+            path: /mnt/retail-demand-batch
+            type: Directory

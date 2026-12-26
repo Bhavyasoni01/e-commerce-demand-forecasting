@@ -1,0 +1,104 @@
+rule_files:
+  - alerts.yaml
+evaluation_interval: 1m
+tests:
+  - name: sustained forecast errors and latency
+    interval: 1m
+    input_series:
+      - series: 'retail_http_requests_total{service="retail-demand-metrics",endpoint="/forecast",status="200"}'
+        values: '0+12x15'
+      - series: 'retail_http_requests_total{service="retail-demand-metrics",endpoint="/forecast",status="500"}'
+        values: '0+5x15'
+      - series: 'retail_http_request_duration_seconds_bucket{service="retail-demand-metrics",endpoint="/forecast",le="0.25"}'
+        values: '0+8x15'
+      - series: 'retail_http_request_duration_seconds_bucket{service="retail-demand-metrics",endpoint="/forecast",le="0.5"}'
+        values: '0+17x15'
+      - series: 'retail_http_request_duration_seconds_bucket{service="retail-demand-metrics",endpoint="/forecast",le="+Inf"}'
+        values: '0+17x15'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: RetailDemandHighErrorRate
+        exp_alerts: []
+      - eval_time: 4m
+        alertname: RetailDemandSlowResponses
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: RetailDemandHighErrorRate
+        exp_alerts:
+          - exp_labels: {project: retail-demand, severity: warning}
+            exp_annotations:
+              summary: More than 20% of forecast requests are returning errors.
+              description: Check the 4xx and 5xx counts and the API logs.
+      - eval_time: 15m
+        alertname: RetailDemandSlowResponses
+        exp_alerts:
+          - exp_labels: {project: retail-demand, severity: warning}
+            exp_annotations:
+              summary: Forecast p95 response time is above 250 ms.
+              description: Check API logs and the mounted batch folder.
+  - name: low request volume
+    interval: 1m
+    input_series:
+      - series: 'retail_http_requests_total{service="retail-demand-metrics",endpoint="/forecast",status="500"}'
+        values: '0+1x15'
+      - series: 'retail_http_request_duration_seconds_bucket{service="retail-demand-metrics",endpoint="/forecast",le="0.25"}'
+        values: '0+0x15'
+      - series: 'retail_http_request_duration_seconds_bucket{service="retail-demand-metrics",endpoint="/forecast",le="0.5"}'
+        values: '0+1x15'
+      - series: 'retail_http_request_duration_seconds_bucket{service="retail-demand-metrics",endpoint="/forecast",le="+Inf"}'
+        values: '0+1x15'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: RetailDemandHighErrorRate
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: RetailDemandSlowResponses
+        exp_alerts: []
+  - name: readable but stale batch
+    interval: 1m
+    input_series:
+      - series: 'retail_batch_available{service="retail-demand-metrics"}'
+        values: '1+0x15'
+      - series: 'retail_batch_published_timestamp_seconds{service="retail-demand-metrics"}'
+        values: '-691201+0x15'
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: RetailDemandBatchStale
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: RetailDemandBatchStale
+        exp_alerts:
+          - exp_labels: {project: retail-demand, severity: warning}
+            exp_annotations:
+              summary: The selected weekly batch was published more than eight days ago.
+              description: Check whether the latest weekly batch ran and wrote to the shared folder.
+      - eval_time: 15m
+        alertname: RetailDemandBatchMissing
+        exp_alerts: []
+  - name: missing batch with later recovery
+    interval: 1m
+    input_series:
+      - series: 'retail_batch_available{service="retail-demand-metrics"}'
+        values: '0+0x5 1+0x10'
+      - series: 'retail_batch_published_timestamp_seconds{service="retail-demand-metrics"}'
+        values: '-691201+0x5 360+0x10'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: RetailDemandBatchMissing
+        exp_alerts: []
+      - eval_time: 4m
+        alertname: RetailDemandBatchMissing
+        exp_alerts:
+          - exp_labels: {project: retail-demand, severity: critical}
+            exp_annotations:
+              summary: The API cannot read a weekly batch.
+              description: Check the read-only Minikube mount and the weekly_reorders.csv file.
+      - eval_time: 4m
+        alertname: RetailDemandBatchStale
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: RetailDemandBatchMissing
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: RetailDemandBatchStale
+        exp_alerts: []

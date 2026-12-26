@@ -1,0 +1,17 @@
+__pycache__/
+.venv/
+/data/
+/reports/*.csv
+/dataset/
+.ipynb_checkpoints/
+/mlflow.db*
+/mlruns/
+/reports/batch/
+/stock.csv
+/reports/inventory_tradeoffs.html
+/mlartifacts/
+sales_train_*.csv
+sales_test_*.csv
+sell_prices.csv
+calendar.csv
+sample_submission.csv

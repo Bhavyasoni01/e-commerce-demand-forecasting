@@ -1,0 +1,70 @@
+name: API CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test-build-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: |
+            requirements.txt
+            requirements.api.txt
+
+      - name: Run unit tests
+        run: |
+          python -m pip install -r requirements.txt
+          python -m unittest discover -s tests -v
+
+      - name: Build API image
+        run: docker build -f dockerfile.api -t retail-demand-api:monitoring .
+
+      - name: Start Minikube
+        uses: medyagh/setup-minikube@cea33675329b799adccc9526aa5daccc26cd5052 # v0.0.19
+        with:
+          minikube-version: v1.38.1
+          kubernetes-version: v1.35.1
+          driver: docker
+          container-runtime: docker
+
+      - name: Deploy API with a sample batch
+        run: |
+          minikube -p minikube image load retail-demand-api:monitoring
+          minikube -p minikube ssh -- 'sudo install -d -m 0755 -o docker /mnt/retail-demand-batch'
+          minikube -p minikube cp tests/fixtures/weekly_reorders.csv /mnt/retail-demand-batch/weekly_reorders.csv
+          kubectl --context minikube apply -f k8s/deployment.yaml -f k8s/service.yaml
+          kubectl --context minikube rollout status deployment/retail-demand-api --timeout=120s
+
+      - name: Smoke-test the Minikube service
+        run: |
+          kubectl --context minikube port-forward --address 127.0.0.1 service/retail-demand-api 18080:80 > "$RUNNER_TEMP/retail-port-forward.log" 2>&1 &
+          forward_pid=$!
+          trap 'kill "$forward_pid" 2>/dev/null || true' EXIT
+          python tests/minikube_smoke.py http://127.0.0.1:18080
+
+      - name: Show diagnostics on failure
+        if: failure()
+        run: |
+          kubectl --context minikube get pods,services || true
+          kubectl --context minikube describe pods -l app=retail-demand-api || true
+          kubectl --context minikube logs -l app=retail-demand-api --tail=80 || true
+          if [[ -f "$RUNNER_TEMP/retail-port-forward.log" ]]; then
+            cat "$RUNNER_TEMP/retail-port-forward.log"
+          fi

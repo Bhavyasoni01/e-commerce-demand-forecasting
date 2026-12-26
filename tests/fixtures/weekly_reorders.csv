@@ -1,0 +1,2 @@
+store_id,item_id,raw_forecast_7,forecast_7,bias_factor,on_hand,on_order,protection_demand,safety_stock,stock_target,inventory_position,reorder_units,forecast_origin,order_date,lead_days,model_version,stock_source,expected_arrival
+CI_STORE,CI_SKU,20.0,21.0,1.05,8,2,27.0,3.0,30,10,20,2025-01-05,2025-01-06,2,1,demo,2025-01-08

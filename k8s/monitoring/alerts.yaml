@@ -1,0 +1,55 @@
+groups:
+  - name: retail-demand-api
+    rules:
+      - alert: RetailDemandHighErrorRate
+        expr: |
+          (
+            sum(rate(retail_http_requests_total{service="retail-demand-metrics",endpoint="/forecast",status=~"[45].."}[5m]))
+            /
+            sum(rate(retail_http_requests_total{service="retail-demand-metrics",endpoint="/forecast"}[5m]))
+          ) > 0.20
+          and
+          sum(increase(retail_http_requests_total{service="retail-demand-metrics",endpoint="/forecast"}[5m])) >= 10
+        for: 5m
+        labels:
+          project: retail-demand
+          severity: warning
+        annotations:
+          summary: More than 20% of forecast requests are returning errors.
+          description: Check the 4xx and 5xx counts and the API logs.
+      - alert: RetailDemandSlowResponses
+        expr: |
+          histogram_quantile(
+            0.95,
+            sum by (le) (rate(retail_http_request_duration_seconds_bucket{service="retail-demand-metrics",endpoint="/forecast"}[5m]))
+          ) > 0.25
+          and
+          sum(increase(retail_http_requests_total{service="retail-demand-metrics",endpoint="/forecast"}[5m])) >= 10
+        for: 5m
+        labels:
+          project: retail-demand
+          severity: warning
+        annotations:
+          summary: Forecast p95 response time is above 250 ms.
+          description: Check API logs and the mounted batch folder.
+      - alert: RetailDemandBatchStale
+        expr: |
+          (time() - max(retail_batch_published_timestamp_seconds{service="retail-demand-metrics"})) > 691200
+          and
+          max(retail_batch_available{service="retail-demand-metrics"}) == 1
+        for: 10m
+        labels:
+          project: retail-demand
+          severity: warning
+        annotations:
+          summary: The selected weekly batch was published more than eight days ago.
+          description: Check whether the latest weekly batch ran and wrote to the shared folder.
+      - alert: RetailDemandBatchMissing
+        expr: max(retail_batch_available{service="retail-demand-metrics"}) == 0
+        for: 2m
+        labels:
+          project: retail-demand
+          severity: critical
+        annotations:
+          summary: The API cannot read a weekly batch.
+          description: Check the read-only Minikube mount and the weekly_reorders.csv file.

@@ -1,0 +1,377 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: retail-grafana-provisioning
+data:
+  datasource.yaml: |
+    apiVersion: 1
+    datasources:
+      - name: Retail Prometheus
+        uid: retail-prometheus
+        type: prometheus
+        access: proxy
+        url: http://prometheus-server.monitoring.svc.cluster.local
+        isDefault: true
+        editable: false
+        jsonData:
+          timeInterval: 1m
+  dashboards.yaml: |
+    apiVersion: 1
+    providers:
+      - name: retail
+        type: file
+        options:
+          path: /var/lib/grafana/dashboards
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: retail-grafana
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: retail-grafana
+  template:
+    metadata:
+      labels:
+        app: retail-grafana
+    spec:
+      containers:
+        - name: grafana
+          image: grafana/grafana:13.3.1
+          imagePullPolicy: Never
+          env:
+            - name: GF_AUTH_ANONYMOUS_ENABLED
+              value: "true"
+            - name: GF_AUTH_ANONYMOUS_ORG_ROLE
+              value: Viewer
+            - name: GF_AUTH_DISABLE_LOGIN_FORM
+              value: "true"
+            - name: GF_AUTH_BASIC_ENABLED
+              value: "false"
+            - name: GF_ANALYTICS_REPORTING_ENABLED
+              value: "false"
+            - name: GF_ANALYTICS_CHECK_FOR_UPDATES
+              value: "false"
+            - name: GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES
+              value: "false"
+          ports:
+            - name: http
+              containerPort: 3000
+          readinessProbe:
+            httpGet:
+              path: /api/health
+              port: http
+          volumeMounts:
+            - name: provisioning
+              mountPath: /etc/grafana/provisioning/datasources/datasource.yaml
+              subPath: datasource.yaml
+              readOnly: true
+            - name: provisioning
+              mountPath: /etc/grafana/provisioning/dashboards/dashboards.yaml
+              subPath: dashboards.yaml
+              readOnly: true
+            - name: dashboard
+              mountPath: /var/lib/grafana/dashboards
+              readOnly: true
+      volumes:
+        - name: provisioning
+          configMap:
+            name: retail-grafana-provisioning
+        - name: dashboard
+          configMap:
+            name: retail-grafana-dashboard
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: retail-grafana
+spec:
+  selector:
+    app: retail-grafana
+  ports:
+    - name: http
+      port: 3000
+      targetPort: http
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: retail-grafana-dashboard
+data:
+  retail-demand.json: |
+    {
+      "uid": "retail-demand-api",
+      "title": "Retail Demand API",
+      "tags": [
+        "retail",
+        "minikube"
+      ],
+      "schemaVersion": 39,
+      "refresh": "30s",
+      "time": {
+        "from": "now-30m",
+        "to": "now"
+      },
+      "panels": [
+        {
+          "id": 1,
+          "type": "stat",
+          "title": "Forecast requests",
+          "description": "Requests to /forecast over the displayed time range. Health checks and scrapes are excluded.",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "retail-prometheus"
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "sum(increase(retail_http_requests_total{endpoint=\"/forecast\"}[$__range])) or vector(0)",
+              "instant": true,
+              "range": false,
+              "legendFormat": "Forecast requests"
+            }
+          ],
+          "gridPos": {
+            "x": 0,
+            "y": 0,
+            "w": 12,
+            "h": 8
+          },
+          "fieldConfig": {
+            "defaults": {
+              "unit": "short",
+              "decimals": 0
+            },
+            "overrides": []
+          },
+          "options": {
+            "graphMode": "none",
+            "reduceOptions": {
+              "calcs": [
+                "lastNotNull"
+              ]
+            }
+          }
+        },
+        {
+          "id": 2,
+          "type": "stat",
+          "title": "Forecast errors",
+          "description": "Client and server error responses over the displayed time range.",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "retail-prometheus"
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "sum(increase(retail_http_requests_total{endpoint=\"/forecast\",status=~\"4..\"}[$__range])) or vector(0)",
+              "instant": true,
+              "range": false,
+              "legendFormat": "4xx"
+            },
+            {
+              "refId": "B",
+              "expr": "sum(increase(retail_http_requests_total{endpoint=\"/forecast\",status=~\"5..\"}[$__range])) or vector(0)",
+              "instant": true,
+              "range": false,
+              "legendFormat": "5xx"
+            }
+          ],
+          "gridPos": {
+            "x": 12,
+            "y": 0,
+            "w": 12,
+            "h": 8
+          },
+          "fieldConfig": {
+            "defaults": {
+              "unit": "short",
+              "decimals": 0
+            },
+            "overrides": []
+          },
+          "options": {
+            "graphMode": "none",
+            "reduceOptions": {
+              "calcs": [
+                "lastNotNull"
+              ]
+            }
+          }
+        },
+        {
+          "id": 3,
+          "type": "timeseries",
+          "title": "Forecast latency p95",
+          "description": "Estimated 95th percentile time to return /forecast.",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "retail-prometheus"
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "histogram_quantile(0.95, sum by (le) (rate(retail_http_request_duration_seconds_bucket{endpoint=\"/forecast\"}[$__rate_interval])))",
+              "instant": false,
+              "range": true,
+              "legendFormat": "Forecast latency p95"
+            }
+          ],
+          "gridPos": {
+            "x": 0,
+            "y": 8,
+            "w": 12,
+            "h": 8
+          },
+          "fieldConfig": {
+            "defaults": {
+              "unit": "s",
+              "decimals": 2
+            },
+            "overrides": []
+          },
+          "options": {}
+        },
+        {
+          "id": 4,
+          "type": "stat",
+          "title": "Readable batch",
+          "description": "1 means the API can read a weekly batch. 0 means no readable batch.",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "retail-prometheus"
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "retail_batch_available",
+              "instant": true,
+              "range": false,
+              "legendFormat": "Readable batch"
+            }
+          ],
+          "gridPos": {
+            "x": 12,
+            "y": 8,
+            "w": 12,
+            "h": 8
+          },
+          "fieldConfig": {
+            "defaults": {
+              "unit": "short",
+              "decimals": 0,
+              "mappings": [
+                {
+                  "type": "value",
+                  "options": {
+                    "0": {
+                      "text": "Unavailable",
+                      "color": "red"
+                    },
+                    "1": {
+                      "text": "Available",
+                      "color": "green"
+                    }
+                  }
+                }
+              ],
+              "color": {
+                "mode": "thresholds"
+              }
+            },
+            "overrides": []
+          },
+          "options": {
+            "graphMode": "none",
+            "reduceOptions": {
+              "calcs": [
+                "lastNotNull"
+              ]
+            }
+          }
+        },
+        {
+          "id": 5,
+          "type": "stat",
+          "title": "Batch publication age",
+          "description": "Time since the selected weekly CSV was published to the mounted folder.",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "retail-prometheus"
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "time() - retail_batch_published_timestamp_seconds",
+              "instant": true,
+              "range": false,
+              "legendFormat": "Batch publication age"
+            }
+          ],
+          "gridPos": {
+            "x": 0,
+            "y": 16,
+            "w": 12,
+            "h": 8
+          },
+          "fieldConfig": {
+            "defaults": {
+              "unit": "dtdurations",
+              "decimals": 0
+            },
+            "overrides": []
+          },
+          "options": {
+            "graphMode": "none",
+            "reduceOptions": {
+              "calcs": [
+                "lastNotNull"
+              ]
+            }
+          }
+        },
+        {
+          "id": 6,
+          "type": "stat",
+          "title": "Forecast cutoff age",
+          "description": "Time since the forecast data cutoff. The historical M5 cutoff and recent file publication are separate.",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "retail-prometheus"
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "time() - retail_batch_forecast_cutoff_timestamp_seconds",
+              "instant": true,
+              "range": false,
+              "legendFormat": "Forecast cutoff age"
+            }
+          ],
+          "gridPos": {
+            "x": 12,
+            "y": 16,
+            "w": 12,
+            "h": 8
+          },
+          "fieldConfig": {
+            "defaults": {
+              "unit": "dtdurations",
+              "decimals": 0
+            },
+            "overrides": []
+          },
+          "options": {
+            "graphMode": "none",
+            "reduceOptions": {
+              "calcs": [
+                "lastNotNull"
+              ]
+            }
+          }
+        }
+      ]
+    }
